@@ -15,7 +15,7 @@ from pathlib import Path
 
 from steward import __version__, app, doctor, incident, launchd, post, report, watch
 from steward import billing as billing_mod
-from steward.config import BILLINGS, ENGINES, EXAMPLE_TOML, Config, Paths
+from steward.config import BILLINGS, ENGINES, EXAMPLE_TOML, Config, Paths, repo_allowed
 from steward.github import GhError, GitHub
 from steward.gitops import GitError
 from steward.runner import Runner
@@ -303,6 +303,14 @@ def _managed_cleanup(cfg: Config, store: Store) -> int:
     return 0
 
 
+def _queue_inbox(cfg: Config, store: Store) -> int:
+    """Queue the inbox PRs in the repos auto mode reviews, whatever the mode is now; how many."""
+    keys = [key for key, *_ in store.inbox() if repo_allowed(key.rsplit("#", 1)[0], cfg.auto_scope)]
+    for key in keys:
+        store.enqueue_auto(key)
+    return len(keys)
+
+
 def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, store: Store, runner: Runner | None) -> int:
     if args.action == "install":
         if not shutil.which("launchctl"):
@@ -332,10 +340,7 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
         print("forgot seen PRs; the next run records a fresh baseline")
         return 0
     if args.queue_inbox:
-        rows = store.inbox()
-        for key, *_ in rows:
-            store.enqueue_auto(key)
-        print(f"queued {len(rows)} inbox PR(s) for auto review")
+        print(f"queued {_queue_inbox(cfg, store)} inbox PR(s) for auto review")
         return 0
     log_file = paths.state / "watch.log"
     if log_file.exists() and log_file.stat().st_size > 1_000_000:

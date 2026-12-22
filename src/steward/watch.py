@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward.config import Config
+from steward.config import Config, repo_allowed
 from steward.github import GhError, GitHub
 from steward.notify import Delivery, notify
 from steward.store import Store
@@ -69,12 +69,9 @@ def single_instance(lock_path: Path):
         fh.close()
 
 
-def _allowed(repo: str, allow: list[str]) -> bool:
-    allowed = {a.strip().casefold() for a in allow if a.strip()}
-    if not allowed:
-        return True
-    target = repo.casefold()
-    return target in allowed or target.split("/")[0] in allowed
+def reviews_itself(cfg: Config, repo: str) -> bool:
+    """Whether the watcher reviews this repo's PRs on its own; everywhere else it only notifies."""
+    return cfg.watch_mode == "auto" and repo_allowed(repo, cfg.auto_scope)
 
 
 def effective_auto_post(cfg: Config, repo: str, visibility: str, *, review_status: str, unverified: int) -> str:
@@ -83,7 +80,7 @@ def effective_auto_post(cfg: Config, repo: str, visibility: str, *, review_statu
         return cfg.auto_post
     if review_status == "partial" or unverified:
         return "pending"
-    if visibility == "private" and _allowed(repo, cfg.auto_submit_repos):
+    if visibility == "private" and repo_allowed(repo, cfg.auto_submit_repos):
         return "submit"
     return "pending"
 
@@ -103,7 +100,7 @@ def _eligible(it: dict, cfg: Config, me: str, ignored: set[str]) -> tuple[str, i
         return None
     if author and _norm_author(author) in ignored:
         return None
-    if not _allowed(repo, cfg.watch_repos):
+    if not repo_allowed(repo, cfg.watch_repos):
         return None
     title = re.sub(r"[\t\r\n]", " ", str(it.get("title", "")))
     return repo, number, title, str(it.get("url", ""))
@@ -167,6 +164,19 @@ def look(cfg: Config, store: Store, accounts: list[GitHub], log: Callable[[str],
     return Snapshot(logins, current, [w for w in current if w.seen_key not in seen], store.get("baselined") is None)
 
 
+def _still_in_scope(cfg: Config, store: Store, queued: list[Waiting], ping: Callable[..., None]) -> list[Waiting]:
+    """The queued PRs the watcher still reviews. One whose repo auto_repos no longer names leaves the queue with the
+    notification its queueing held back, so narrowing the list never hides a waiting PR."""
+    kept = []
+    for w in queued:
+        if reviews_itself(cfg, w.repo):
+            kept.append(w)
+            continue
+        store.dequeue_auto(w.key)
+        ping(f"PR {w.reason}: {w.key}", w.title, w.url)
+    return kept
+
+
 def check(
     cfg: Config,
     store: Store,
@@ -205,13 +215,13 @@ def check(
         store.add_seen(w.seen_key)
         store.add_inbox(w.key, w.reason, w.title, w.url)
         log(f"new: {w.key} [{w.reason}] {w.title}")
-        if cfg.watch_mode == "auto":
+        if reviews_itself(cfg, w.repo):
             store.enqueue_auto(w.key)  # its review's outcome is the notification
         else:
             ping(f"PR {w.reason}: {w.key}", w.title, w.url)
     if cfg.watch_mode == "auto" and review is not None:
         by_key = {w.key: w for w in current}
-        queued = [by_key[k] for k in store.auto_queue() if k in by_key]
+        queued = _still_in_scope(cfg, store, [by_key[k] for k in store.auto_queue() if k in by_key], ping)
         ran = 0
         for w in queued:
             if ran >= cfg.auto_max_per_run:

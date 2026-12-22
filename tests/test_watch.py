@@ -187,6 +187,28 @@ def test_queue_inbox_requeues_without_duplicate_new_notifications(env, wgh, caps
     assert calls == []
 
 
+def test_auto_repos_are_reviewed_and_the_rest_only_notifies(env, wgh, capsys, monkeypatch, calls):
+    run(capsys, ["watch"], wgh)  # baseline: acme/mono#7 and other/repo#3 land in inbox
+    _, out, _ = run(capsys, ["watch", "--queue-inbox"], wgh)
+    assert "queued 2 inbox PR(s)" in out  # queueing ahead of the switch to auto mode works
+
+    monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")  # watch every repo, review one
+    monkeypatch.setenv("STEWARD_AUTO_REPOS", "acme/mono")
+    wgh.searches["review"] += [item("acme/mono", 40, "in"), item("acme/side", 5, "sibling")]
+    for repo, n in (("acme/mono", 7), ("acme/mono", 40), ("acme/side", 5), ("other/repo", 3)):
+        wgh.prs[(repo, n)] = {"changedFiles": 2}
+    env["notify_log"].write_text("")
+    run(capsys, ["watch"], wgh)
+    run(capsys, ["watch"], wgh)
+    assert calls == ["acme/mono#7", "acme/mono#40"]
+    # other/repo#3 was queued before auto_repos stopped naming its repo: it leaves the queue with its notification
+    assert sorted(x.split("|")[0] for x in notes(env)) == [
+        "PR review requested: acme/side#5", "PR review requested: other/repo#3",
+        "Review ready: acme/mono#40", "Review ready: acme/mono#7"]
+    _, out, _ = run(capsys, ["watch", "--queue-inbox"], wgh)
+    assert "queued 0 inbox PR(s)" in out  # what is left in the inbox is outside auto_repos
+
+
 def test_launchd_path_survives_tool_upgrades():
     mise = "/Users/me/.local/share/mise/installs/gh/2/gh_2.107.0_macOS_arm64/bin/gh"
     assert launchd.stable_dir(mise) == "/Users/me/.local/share/mise/shims"

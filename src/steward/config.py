@@ -104,6 +104,7 @@ class Config:
     watch_include_assigned: bool = False
     watch_gh_configs: list[str] = field(default_factory=list)  # gh config folders to search; empty = the environment's
     watch_interval: int = 600
+    auto_repos: list[str] = field(default_factory=list)  # owners or owner/repo reviewed in auto mode; the rest of watch_repos only notifies; empty = all of watch_repos
     auto_max_per_run: int = 2
     auto_max_files: int = 60
     auto_post: str = ""  # "" | pending | submit | comment
@@ -126,6 +127,11 @@ class Config:
     def agent_model_map(self) -> dict[str, str]:
         """agent_models as {reviewer: model}; load() has already refused malformed entries."""
         return dict(x.split("=", 1) for x in self.agent_models)
+
+    @property
+    def auto_scope(self) -> list[str]:
+        """The owners or owner/repo the watcher reviews on its own in auto mode."""
+        return self.auto_repos or self.watch_repos
 
     @property
     def effective_verifier_model(self) -> str:
@@ -167,9 +173,8 @@ class Config:
             setattr(cfg, name, _coerce(getattr(cls(), name), value, name))
         if cfg.watch_mode not in ("notify", "auto"):
             raise ValueError("watch_mode must be 'notify' or 'auto'")
-        if cfg.watch_mode == "auto" and not cfg.watch_repos:
-            # auto mode reviews untrusted PRs with nobody watching: only in repos you name
-            raise ValueError("watch_mode = 'auto' needs watch_repos: the owners or owner/repo it may review")
+        if cfg.watch_mode == "auto":
+            _check_auto_scope(cfg.auto_repos, cfg.watch_repos)
         if cfg.auto_post not in POST_MODES:
             raise ValueError("auto_post must be empty, 'pending', 'submit' or 'comment'")
         if cfg.blocking_verdict not in BLOCKING_VERDICTS:
@@ -201,6 +206,24 @@ def _check_sentry(cfg: Config) -> None:
         raise ValueError(f"sentry_org needs {' and '.join(missing)}")
 
 
+def repo_allowed(repo: str, allow: list[str]) -> bool:
+    """Whether `allow` (owners or owner/repo) names `repo`; an empty list names every repo."""
+    allowed = {a.strip().casefold() for a in allow if a.strip()}
+    if not allowed:
+        return True
+    target = repo.casefold()
+    return target in allowed or target.split("/")[0] in allowed
+
+
+def _check_auto_scope(auto_repos: list[str], watch_repos: list[str]) -> None:
+    """Auto mode reviews untrusted PRs with nobody watching: only in repos you name, and only where the watcher looks."""
+    if not (auto_repos or watch_repos):
+        raise ValueError("watch_mode = 'auto' needs auto_repos or watch_repos: the owners or owner/repo it may review")
+    unseen = [r for r in auto_repos if not repo_allowed(r, watch_repos)]
+    if unseen:
+        raise ValueError(f"auto_repos names {', '.join(unseen)} outside watch_repos: the watcher would never see its PRs")
+
+
 def _coerce(default: object, value: object, name: str) -> object:
     if isinstance(default, bool):
         if isinstance(value, bool):
@@ -212,7 +235,7 @@ def _coerce(default: object, value: object, name: str) -> object:
         return float(value)  # type: ignore[arg-type]
     if isinstance(default, list):
         if isinstance(value, list):
-            return [str(x) for x in value]
+            return [x for x in (str(v).strip() for v in value) if x]  # a blank entry would read as "every repo"
         return [x.strip() for x in str(value).replace(",", " ").split() if x.strip()]
     if isinstance(default, str):
         return str(value)
@@ -254,8 +277,9 @@ EXAMPLE_TOML = """\
 # github_token_cmd = ""               # managed_source = github + private repos: a fine-grained read-only token
 
 [watch]
-# watch_mode = "notify"              # notify (free) | auto (also reviews new PRs in watch_repos, capped)
+# watch_mode = "notify"              # notify (free) | auto (also reviews new PRs in auto_repos, capped)
 # watch_repos = ["my-org", "me/side-project"]   # empty = all repos
+# auto_repos = ["my-org/api"]         # auto mode reviews only these; the rest of watch_repos notifies (empty = all of watch_repos)
 # watch_ignore_authors = ["dependabot"]         # skipped by watch/auto (manual steward <PR> still reviews them)
 # watch_include_assigned = false   # true = also PRs merely assigned to you
 # watch_gh_configs = ["~/.config/gh", "~/.config/gh/work"]   # search with each gh login (GH_CONFIG_DIR); empty = current

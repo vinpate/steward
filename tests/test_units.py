@@ -271,6 +271,18 @@ def test_auto_mode_needs_watch_repos(env):
     with pytest.raises(ValueError, match="watch_repos"):
         Config.load(Paths.from_env(), env={"STEWARD_WATCH_MODE": "auto"})
     assert Config.load(Paths.from_env(), env={"STEWARD_WATCH_MODE": "auto", "STEWARD_WATCH_REPOS": "acme"}).watch_repos == ["acme"]
+    assert Config.load(Paths.from_env(), env={"STEWARD_WATCH_MODE": "auto", "STEWARD_AUTO_REPOS": "acme/api"}).auto_repos == ["acme/api"]
+    # the watcher only sees watch_repos, so a repo named outside it would never be reviewed
+    scoped = {"STEWARD_WATCH_MODE": "auto", "STEWARD_WATCH_REPOS": "acme"}
+    assert Config.load(Paths.from_env(), env=scoped | {"STEWARD_AUTO_REPOS": "Acme/api"}).auto_scope == ["Acme/api"]
+    with pytest.raises(ValueError, match="other/repo outside watch_repos"):
+        Config.load(Paths.from_env(), env=scoped | {"STEWARD_AUTO_REPOS": "acme/api other/repo"})
+    # a blank TOML entry must not read as "every repo"
+    paths = Paths.from_env()
+    paths.config.mkdir(parents=True)
+    (paths.config / "config.toml").write_text('[watch]\nwatch_mode = "auto"\nauto_repos = [""]\n')
+    with pytest.raises(ValueError, match="needs auto_repos or watch_repos"):
+        Config.load(paths)
 
 
 def test_blocking_verdict_config(env):
