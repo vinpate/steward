@@ -139,8 +139,8 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
     agy_bin = shutil.which("agy")
     if agy_bin:
         c.passed(f"Antigravity CLI (agy) found: {agy_bin}")
-    elif "agy" in (cfg.engine, cfg.auto_engine, engine):
-        c.failed("Antigravity CLI (agy) not found on PATH (needed for engine=agy)")
+    elif "agy" in (cfg.engine, cfg.auto_engine, cfg.verifier_engine, engine):
+        c.failed("Antigravity CLI (agy) not found on PATH (needed for engine=agy and verifier_engine=agy)")
     else:
         c.warned("Antigravity CLI (agy) not found (optional: needed only for --engine agy)")
     try:

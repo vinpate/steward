@@ -228,6 +228,7 @@ class AgyRunner:
 
             argv = _build_argv(self.binary, spec, schema_path)
             env = dict(os.environ)
+            env.pop("STEWARD_ANTHROPIC_API_KEY", None)  # the Claude key is for Claude processes only
             env["PYTHONSAFEPATH"] = "1"
             env["STEWARD_AGY_ROOT"] = os.path.realpath(spec.cwd)
             env["STEWARD_AGY_DENIAL_LOG"] = str(denial_path)

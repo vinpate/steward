@@ -45,6 +45,16 @@ class Review:
 
 
 @dataclass
+class _Verifier:
+    """Where and how the verifier runs: the finders' runner, unless verifier_engine names another engine."""
+
+    runner: Runner
+    model: str
+    effort: str
+    free: bool = False  # runs on a subscription with no budget of its own
+
+
+@dataclass
 class _Run:
     """One review in progress: what every stage after selection needs."""
 
@@ -55,7 +65,21 @@ class _Run:
     log: Callable[[str], None]
     budget_usd: float | None
     model: str  # finders
-    verifier_model: str
+    verifier: _Verifier
+
+    def finder_share(self, share: float) -> float:
+        """The finders' part of the budget: all of it when the verifier spends none."""
+        return 1.0 if self.verifier.free else share
+
+
+def _verifier(cfg: Config, engine: str, model: str | None, own: Runner, agy: Runner | None) -> _Verifier:
+    """The verifier of a review on `engine`: on `agy` when the caller built that runner for cfg.cross_verifier, else on
+    the finders' `own`. --model and `effort` name a model and a level of the finders' engine, so a verifier on another
+    engine keeps its own configured ones."""
+    if agy is not None:
+        return _Verifier(agy, cfg.effective_agy_verifier_model, cfg.verifier_effort, free=True)
+    configured = cfg.effective_agy_verifier_model if engine == "agy" else cfg.effective_verifier_model
+    return _Verifier(own, model or configured, cfg.effective_verifier_effort)
 
 
 def _budget(total: float | None, share: float, parts: int) -> float | None:
@@ -102,9 +126,10 @@ async def run_review(
     log: Callable[[str], None] = lambda s: None,
     engine: str = "steward",
     budget_usd: float | None = None,
+    verifier: Runner | None = None,
 ) -> Review:
     """engine steward/managed: steward's specialists (the runner decides where they run); code-review: Claude Code's
-    bundled /code-review as the finder. Both then go through the same verifier and deterministic merge."""
+    bundled /code-review as the finder. Both then go through the same verifier (on `verifier`, else `runner`) and merge."""
     if engine == "code-review":
         sel = agents.Selection(["code-review"], ["Claude Code's bundled /code-review (high effort)"])
     else:
@@ -113,8 +138,8 @@ async def run_review(
     if review.status == "empty":
         return review
     finder_model = model or (cfg.agy_model if engine == "agy" else cfg.model)
-    verifier_model = model or (cfg.effective_agy_verifier_model if engine == "agy" else cfg.effective_verifier_model)
-    run = _Run(ch, cfg, runner, review, log, budget_usd, model=finder_model, verifier_model=verifier_model)
+    run = _Run(ch, cfg, runner, review, log, budget_usd, model=finder_model,
+               verifier=_verifier(cfg, engine, model, runner, verifier))
     if engine == "code-review":
         await _code_review(run)
         return review
@@ -132,7 +157,7 @@ async def run_review(
             effort=cfg.effort,
             max_turns=cfg.stage_max_turns,
             timeout=cfg.stage_timeout,
-            budget_usd=_budget(budget_usd, 0.75, len(sel.names)),
+            budget_usd=_budget(budget_usd, run.finder_share(0.75), len(sel.names)),
             ref=_ref(ch),
         )
         for name in sel.names
@@ -174,7 +199,7 @@ async def _code_review(run: _Run) -> None:
         prompt=f"/code-review high {ch.merge_base}...{ch.head}",
         schema=None,  # the skill runs as a forked agent and returns its JSON array as text; validated below
         cwd=ch.wt, model=run.model, effort=cfg.effort, max_turns=max(cfg.stage_max_turns, 40), timeout=cfg.stage_timeout,
-        budget_usd=_budget(run.budget_usd, 0.7 if cfg.verify else 1.0, 1), allow_git=True, preset=True, ref=_ref(ch),
+        budget_usd=_budget(run.budget_usd, run.finder_share(0.7) if cfg.verify else 1.0, 1), allow_git=True, preset=True, ref=_ref(ch),
     )
     run.log(f"reviewing {ch.label}: Claude Code /code-review ({run.model})")
     res = await run.runner.run(spec)
@@ -228,8 +253,8 @@ async def _verify_and_merge(run: _Run, candidates: list[Finding], failed: int) -
             prompt=agents.verifier_prompt(ch, chunk),
             schema=schema.json_schema(schema.VerifierOutput),
             cwd=ch.wt,
-            model=run.verifier_model,
-            effort=cfg.effective_verifier_effort,
+            model=run.verifier.model,
+            effort=run.verifier.effort,
             max_turns=cfg.stage_max_turns,
             timeout=cfg.stage_timeout,
             budget_usd=_budget(run.budget_usd, 0.25 if len(review.selection.names) > 1 else 0.3, len(chunks)),
@@ -237,8 +262,8 @@ async def _verify_and_merge(run: _Run, candidates: list[Finding], failed: int) -
         )
         for n, chunk in enumerate(chunks, 1)
     ]
-    run.log(f"verifying {len(candidates)} candidate finding(s)")
-    vresults = await asyncio.gather(*(run.runner.run(s) for s in vspecs))
+    run.log(f"verifying {len(candidates)} candidate finding(s) ({run.verifier.model})")
+    vresults = await asyncio.gather(*(run.verifier.runner.run(s) for s in vspecs))
     review.stages.extend(vresults)
     verified: list[Finding] = []
     for chunk, vspec, vres in zip(chunks, vspecs, vresults, strict=True):

@@ -90,7 +90,8 @@ def _fake_agy_script(path: Path, body: str) -> Path:
     return path
 
 
-def test_agy_runner_happy_path_hooks_and_denials(tmp_path):
+def test_agy_runner_happy_path_hooks_and_denials(tmp_path, monkeypatch):
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-x")
     root = tmp_path / "wt"
     root.mkdir()
     capture = tmp_path / "capture.json"
@@ -103,6 +104,7 @@ pathlib.Path({str(capture)!r}).write_text(json.dumps({{
     "root": os.environ.get("STEWARD_AGY_ROOT"),
     "sys_prompt": pathlib.Path(os.environ["STEWARD_AGY_SYSTEM_PROMPT_FILE"]).read_text(),
     "safe_path": os.environ.get("PYTHONSAFEPATH"),
+    "claude_key": os.environ.get("STEWARD_ANTHROPIC_API_KEY"),
     "hooks_text": (pathlib.Path(os.getcwd()) / ".agents" / "hooks.json").read_text(),
 }}))
 with open(os.environ["STEWARD_AGY_DENIAL_LOG"], "a") as fh:
@@ -146,6 +148,7 @@ print(json.dumps({{
     seen = json.loads(capture.read_text())
     assert "-P -m steward.agy" in seen["hooks_text"]
     assert seen["safe_path"] == "1"
+    assert seen["claude_key"] is None  # the Claude key never reaches another vendor's CLI
     assert seen["root"] == os.path.realpath(root)
     assert "Be thorough." in seen["sys_prompt"]
     assert "--disable-slash-commands" in seen["argv"]
@@ -198,6 +201,40 @@ def test_agy_config_and_routing(env, store, monkeypatch):
 
     with pytest.raises(app.UserError, match="Google subscription"):
         app.choose(cfg, store, app.ReviewOptions(engine="agy", billing="api"))
+
+    cross = Config(verifier_engine="agy")
+    assert cross.cross_verifier("steward") == cross.cross_verifier("managed") == "agy"
+    assert cross.cross_verifier("agy") == ""  # already the finders' engine
+    assert Config(verifier_engine="agy", verify=False).cross_verifier("steward") == ""  # nothing to run there
+    with pytest.raises(ValueError, match="verifier_engine"):
+        Config.load(Paths.from_env(), env={"STEWARD_VERIFIER_ENGINE": "managed"})
+
+
+def _stages(runner: FakeRunner) -> set[tuple[str, str, str]]:
+    return {(s.name, s.model, s.effort) for s in runner.specs}
+
+
+def test_verifier_engine_sends_only_the_verifier_to_another_engine(env, remote, gh, capsys, monkeypatch):
+    monkeypatch.setenv("STEWARD_EFFORT", "high")
+    monkeypatch.setenv("STEWARD_VERIFIER_ENGINE", "agy")
+    monkeypatch.setenv("STEWARD_AGY_VERIFIER_MODEL", "gemini-4-neon-high")
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-x")
+    runners = {"steward": FakeRunner(), "agy": FakeRunner()}
+    monkeypatch.setattr(app, "make_runner", lambda engine, b, cfg, store: runners[engine])
+    argv = ["acme/mono#7", "-q", "--light", "--model", "sonnet", "--billing", "api"]
+    rc, _, err = run_cli(capsys, argv, None, gh)
+    assert rc == 0, err
+    # --model and effort name a model and a level of the finders' engine: the other engine's verifier keeps its own
+    finders = {("correctness", "sonnet", "high"), ("security", "sonnet", "high")}
+    assert _stages(runners["agy"]) == {("verifier", "gemini-4-neon-high", "")}
+    assert _stages(runners["steward"]) == finders
+    # the subscription verifier spends nothing, so the two finders share the whole $2 budget
+    assert [s.budget_usd for s in runners["steward"].specs] == [1.0, 1.0]
+
+    own = FakeRunner()  # a runner the caller supplies does every stage, so no stage gets the other engine's model
+    rc, _, err = run_cli(capsys, argv, own, gh)
+    assert rc == 0, err
+    assert _stages(own) == finders | {("verifier", "sonnet", "high")}
 
 
 def test_agy_end_to_end_cli_uses_agy_models(env, remote, gh, capsys, monkeypatch):

@@ -52,6 +52,7 @@ class Paths:
 
 
 ENGINES = ("steward", "code-review", "managed", "agy")
+VERIFIER_ENGINES = ("", "agy")  # "" = the engine the finders run on
 BILLINGS = ("plan", "api")
 POST_MODES = ("", "pending", "submit", "comment")
 BLOCKING_VERDICTS = ("request_changes", "comment")
@@ -88,7 +89,8 @@ class Config:
     engine: str = "steward"  # steward | code-review | managed | agy  (manual reviews)
     auto_engine: str = "steward"  # engine for reviews the watcher starts in auto mode
     agy_model: str = "gemini-4-neon-medium"  # specialists when engine = agy
-    agy_verifier_model: str = ""  # verifier when engine = agy; empty = same as agy_model
+    agy_verifier_model: str = ""  # verifier when engine or verifier_engine = agy; empty = same as agy_model
+    verifier_engine: str = ""  # "" = the finders' engine | agy: a Google model checks Claude's findings
     billing: str = "plan"  # plan = your Claude login | api = Console API key
     auto_billing: str = "api"  # watcher auto reviews; falls back to plan when no API key is configured
     api_key_cmd: str = ""  # command that prints the Console API key (or set STEWARD_ANTHROPIC_API_KEY)
@@ -154,6 +156,11 @@ class Config:
     def effective_agy_verifier_model(self) -> str:
         return self.agy_verifier_model or self.agy_model
 
+    def cross_verifier(self, engine: str) -> str:
+        """The engine that verifies a review on `engine` when that is not the finders' own, else ''."""
+        wanted = self.verifier_engine if self.verify else ""
+        return "" if wanted == engine else wanted
+
     @property
     def blocking_event(self) -> str:
         return "COMMENT" if self.blocking_verdict == "comment" else "REQUEST_CHANGES"
@@ -196,10 +203,16 @@ class Config:
                 raise ValueError(f"{key} must be one of {', '.join(BILLINGS)}")
         _check_sentry(cfg)
         _check_agent_models(cfg.agent_models)
+        _check_verifier_engine(cfg.verifier_engine)
         for key in ("effort", "verifier_effort"):
             if getattr(cfg, key) not in EFFORTS:
                 raise ValueError(f"{key} must be empty or one of {', '.join(EFFORTS[1:])}")
         return cfg
+
+
+def _check_verifier_engine(name: str) -> None:
+    if name not in VERIFIER_ENGINES:
+        raise ValueError(f"verifier_engine must be empty or one of {', '.join(VERIFIER_ENGINES[1:])}")
 
 
 def _check_agent_models(entries: list[str]) -> None:
@@ -273,7 +286,8 @@ EXAMPLE_TOML = """\
 # engine = "steward"                      # steward | code-review | managed | agy
 # auto_engine = "steward"                 # what the watcher uses in auto mode (steward | code-review | managed | agy)
 # agy_model = "gemini-4-neon-medium"  # specialists when engine = agy (see `agy models`)
-# agy_verifier_model = ""             # verifier when engine = agy; empty = same as agy_model
+# agy_verifier_model = ""             # verifier when engine or verifier_engine = agy; empty = same as agy_model
+# verifier_engine = ""                # "" = the finders' engine | agy: check Claude's findings with agy_verifier_model
 # verify = true                       # also verify code-review findings with steward's verifier
 
 [billing]

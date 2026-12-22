@@ -106,21 +106,29 @@ def _finish(ch: Change, cfg: Config, paths: Paths, store: Store, *, runner: Runn
             engine: str, b: Billing) -> Outcome:
     stage(ch, cfg, paths.config / "REVIEW.md", default_rules_file())
     run = runner or make_runner(engine, b, cfg, store)
+    cross = cfg.cross_verifier(engine)
+    verifier = make_runner(cross, b, cfg, store) if cross and runner is None else None
 
     async def go() -> Review:
         try:
             return await run_review(ch, cfg, run, depth=opts.depth, only=opts.only, model=opts.model, log=log,
-                                    engine=engine, budget_usd=b.budget_usd)
+                                    engine=engine, budget_usd=b.budget_usd, verifier=verifier)
         finally:
-            close = getattr(run, "close", None)
-            if close is not None:
-                await close()
+            await _close(run, verifier)
 
     rv = asyncio.run(go())
     fallback_model = opts.model or (cfg.agy_model if engine == "agy" else cfg.model)
     md, js, data = report.write(paths.reviews, ch, rv, fallback_model, engine, b.name)
     store.log_run(data, md)
     return Outcome(rv, md, js, data)
+
+
+async def _close(*runners: Runner | None) -> None:
+    """Close every runner that can be closed, the later ones too when an earlier close raises."""
+    closers = [r.close() for r in runners if hasattr(r, "close")]
+    for err in await asyncio.gather(*closers, return_exceptions=True):
+        if isinstance(err, BaseException):
+            raise err
 
 
 def resolve_target(target: str, repo_flag: str | None, gh: GitHub) -> tuple[str, int]:
