@@ -120,6 +120,8 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
             + (" (billing=api may use it as its key)" if cfg.keep_api_key else ""))
     c.passed(f"manual reviews: engine {cfg.engine}, billing {cfg.billing}; watcher auto reviews: engine {cfg.auto_engine}, "
         f"billing {cfg.auto_billing}")
+    if cfg.auto_refusal:
+        c.failed(f"watcher auto reviews are off: {cfg.auto_refusal}")
     try:
         key = billing_mod.api_key(cfg)
     except billing_mod.BillingError as e:

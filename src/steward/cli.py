@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -311,6 +312,17 @@ def _queue_inbox(cfg: Config, store: Store) -> int:
     return len(keys)
 
 
+def _usable_reviewer(cfg: Config, store: Store, review: Callable, wlog: Callable[[str], None]) -> Callable | None:
+    """The watcher's reviewer, or None while the settings cannot run one: it says why once a day and leaves the
+    queue alone, so the waiting PRs are reviewed once the settings are fixed."""
+    if cfg.watch_mode != "auto" or not cfg.auto_refusal:
+        return review
+    wlog(f"auto: reviews are off: {cfg.auto_refusal}")
+    if store.once_per_day("auto-refusal"):
+        watch.notify("steward watch: auto reviews are off", f"New PRs wait in the queue. {cfg.auto_refusal}", "", cfg.notify_cmd)
+    return None
+
+
 def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, store: Store, runner: Runner | None) -> int:
     if args.action == "install":
         if not shutil.which("launchctl"):
@@ -395,7 +407,7 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
     with watch.single_instance(paths.state / "watch.lock") as got:
         if not got:
             return 0
-        rc = watch.check(cfg, store, accounts, wlog, review=auto_review)
+        rc = watch.check(cfg, store, accounts, wlog, review=_usable_reviewer(cfg, store, auto_review, wlog))
         if cfg.sentry_org:
             rc = max(rc, _sentry_watch(cfg, store, wlog))
         return rc

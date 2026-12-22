@@ -129,6 +129,15 @@ class Config:
         return dict(x.split("=", 1) for x in self.agent_models)
 
     @property
+    def auto_refusal(self) -> str:
+        """Why the watcher cannot review on its own with these settings, else ''."""
+        if self.auto_engine == "managed" and self.auto_billing == "plan":
+            # managed takes only an API key: left alone, "plan" was ignored and every auto review billed the API
+            return ("auto_engine = 'managed' runs on API credits only: set auto_billing = 'api', or "
+                    "auto_engine = 'steward' to review on your Claude plan")
+        return ""
+
+    @property
     def auto_scope(self) -> list[str]:
         """The owners or owner/repo the watcher reviews on its own in auto mode."""
         return self.auto_repos or self.watch_repos

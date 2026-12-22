@@ -164,6 +164,24 @@ def test_auto_mode_caps(env, wgh, capsys, monkeypatch, calls):
     assert calls == []  # drained 42 and dequeued oversized 50; nothing left to re-run
 
 
+def test_auto_reviews_the_settings_cannot_run_wait_in_the_queue(env, wgh, capsys, monkeypatch, calls):
+    run(capsys, ["watch"], wgh)
+    for k, v in {"WATCH_MODE": "auto", "WATCH_REPOS": "acme", "AUTO_ENGINE": "managed", "AUTO_BILLING": "plan"}.items():
+        monkeypatch.setenv(f"STEWARD_{k}", v)
+    wgh.searches["review"].append(item("acme/mono", 40, "n40"))
+    wgh.prs[("acme/mono", 40)] = {"changedFiles": 3}
+    env["notify_log"].write_text("")
+    run(capsys, ["watch"], wgh)
+    run(capsys, ["watch"], wgh)
+    assert calls == []
+    assert [x.split("|")[0] for x in notes(env)] == ["steward watch: auto reviews are off"]  # once a day, with the reason
+    assert "auto_engine = 'steward'" in notes(env)[0]
+
+    monkeypatch.setenv("STEWARD_AUTO_ENGINE", "steward")  # fixed: the PR that waited is reviewed
+    run(capsys, ["watch"], wgh)
+    assert calls == ["acme/mono#40"]
+
+
 def test_queue_inbox_requeues_without_duplicate_new_notifications(env, wgh, capsys, monkeypatch, calls):
     run(capsys, ["watch"], wgh)  # baseline: acme/mono#7 and other/repo#3 land in inbox
     monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
