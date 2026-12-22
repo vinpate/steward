@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from steward import incident
+from steward import app, cli, incident
+from steward.config import Config, Paths
 from steward.incident import Status
 from steward.sentry import Issue, SentryError, SentryNotFound, issues_query, next_page, parse_issue
 from steward.store import Store
@@ -189,6 +190,56 @@ def test_sentry_outage_changes_nothing(tmp_path):
     d, _ = started(tmp_path)
     d.sentry.fail = True
     assert incident.run_watch(d, incident.Policy(), T0) == 1 and d.store.get("sentry_watermark") == "2026-12-18T12:00:00Z"
+
+
+def test_agent_is_built_only_when_an_incident_needs_it(tmp_path):
+    real, asked, locked = FakeAgent(), [], [True]
+
+    def build():
+        asked.append(1)
+        if locked[0]:
+            raise RuntimeError("api_key_cmd failed: timed out")
+        return real
+
+    def one_pass(at):
+        d.agent = incident.OnDemandAgent(build)
+        incident.run_watch(d, incident.Policy(max_per_run=2), at)
+
+    d, _ = deps(tmp_path)
+    one_pass(T0)
+    one_pass(T0)
+    assert asked == []  # nothing to open or check: the key is never read
+    d.sentry.current = [issue(2), issue(3)]
+    one_pass(T0)
+    assert asked == [1] and d.store.incidents() == []  # without the key nothing opens and the issues wait
+    locked[0] = False
+    one_pass(T0)
+    assert [r["status"] for r in d.store.incidents()] == [Status.OPEN, Status.OPEN]
+    locked[0] = True
+    asked.clear()
+    one_pass(T0 + timedelta(minutes=16))
+    assert asked == [1]  # two check-ins are due, the key is asked for once
+    assert {r["status"] for r in d.store.incidents()} == {Status.OPEN}  # a locked key is not a failed session
+    locked[0] = False
+    one_pass(T0 + timedelta(minutes=17))
+    assert sum(c[0] == "say" and c[2] == incident.CHECKIN_TEXT for c in real.calls) == 2
+
+
+def test_watcher_setup_leaves_the_api_key_unread_until_an_agent_call(env, monkeypatch):
+    asked = env["tmp"] / "asked"
+    key_cmd = env["tmp"] / "key.sh"
+    key_cmd.write_text(f'#!/bin/sh\necho x >> "{asked}"\nexit 1\n')
+    key_cmd.chmod(0o755)
+    for k, v in {"SENTRY_ORG": "acme", "SENTRY_TOKEN_CMD": "/bin/echo tok", "INCIDENT_VAULT_ID": "vlt_1",
+                 "API_KEY_CMD": str(key_cmd)}.items():
+        monkeypatch.setenv(f"STEWARD_{k}", v)
+    paths = Paths.from_env()
+    paths.ensure()
+    d, _ = cli._incident_deps(Config.load(paths), Store(paths.db), print, lambda *a: None)
+    assert not asked.exists()
+    with pytest.raises(app.UserError, match="api_key_cmd"):
+        d.agent.say("sesn_1", "hi")
+    assert asked.read_text().split() == ["x"]
 
 
 def test_managed_session_against_the_mock_api(tmp_path, monkeypatch):

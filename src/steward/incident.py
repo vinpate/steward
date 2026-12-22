@@ -135,6 +135,36 @@ class Agent(Protocol):
     def archive(self, session_id: str) -> None: ...
 
 
+class OnDemandAgent:
+    """An Agent built at its first call, so a pass with nothing to open or check never reads the API key: a key
+    command behind Touch ID asks a person on every read. A failed build is kept, so one pass asks once."""
+
+    def __init__(self, build: Callable[[], Agent]):
+        self._build = build
+        self._agent: Agent | None = None
+        self._error: Exception | None = None
+
+    def _ready(self) -> Agent:
+        if self._error:
+            raise self._error
+        if self._agent is None:
+            try:
+                self._agent = self._build()
+            except Exception as e:
+                self._error = e
+                raise
+        return self._agent
+
+    def create(self, issue: Issue, budget_usd: float) -> str:
+        return self._ready().create(issue, budget_usd)
+
+    def say(self, session_id: str, text: str) -> Turn:
+        return self._ready().say(session_id, text)
+
+    def archive(self, session_id: str) -> None:
+        self._ready().archive(session_id)
+
+
 @dataclass(frozen=True)
 class AgentSettings:
     model: str

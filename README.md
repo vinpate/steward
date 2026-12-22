@@ -132,7 +132,7 @@ With `sentry_org` set, the watcher also opens incidents on its own: for unresolv
 
 - **Access.** The agent uses MCP servers for Sentry, Linear and GitHub (GitHub's read-only endpoint, `https://api.githubcopilot.com/mcp/readonly`). Their sign-ins live in a Console vault: create one under Managed Agents > Vaults, connect the three servers there, and set `incident_vault_id`. steward never sees those tokens. Slack is left out of the agent entirely until `incident_slack = true` (connect `https://mcp.slack.com/mcp` in the vault first).
 - **Permissions.** Every MCP tool runs under the `auto` permission policy: the server lets calls it judges safe run with no one reviewing them, denies risky ones, and pauses on the rest. A pause needs you in the Console; steward notifies you and stops checking in on that incident.
-- **Sentry.** The watcher reads Sentry's REST API with an `org:read` auth token from `sentry_token_cmd`, which must print it without prompting, since launchd runs it unattended.
+- **Sentry.** The watcher reads Sentry's REST API with an `org:read` auth token from `sentry_token_cmd`, which must print it without prompting, since launchd runs it unattended. The Console API key is read only when an incident is opened, checked or closed, so a key command that asks a person (Touch ID, 1Password) asks only then.
 - **Cost.** Each session has a hard cap, `incident_budget_usd` ($10), that the platform enforces; at the cap the session pauses and you are notified. Incident costs count toward `api_monthly_cap_usd` with reviews, and no incident opens once the month's cap is reached.
 
 ## Configuration

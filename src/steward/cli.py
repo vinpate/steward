@@ -396,23 +396,32 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
         return rc
 
 
-def _incident_deps(cfg: Config, store: Store, log, ping) -> tuple[incident.Deps, incident.Policy]:
-    """Read both secrets once and build the collaborators the incident logic is handed. Raises UserError."""
-    if not cfg.sentry_org:
-        raise app.UserError("set sentry_org, sentry_token_cmd and incident_vault_id in ~/.config/steward/config.toml")
+def _keyed_incident_agent(cfg: Config, store: Store, settings: incident.AgentSettings) -> incident.Agent:
+    """Read the Console API key and build the agent that uses it. Raises UserError."""
     try:
         key = billing_mod.api_key(cfg)
-        token = billing_mod.run_secret_cmd(cfg.sentry_token_cmd, "sentry_token_cmd")
     except billing_mod.BillingError as e:
         raise app.UserError(str(e)) from e
     if not key:
         raise app.UserError("incidents need a Console API key: set api_key_cmd or STEWARD_ANTHROPIC_API_KEY")
+    return incident.ManagedIncidents(key, store, settings)
+
+
+def _incident_deps(cfg: Config, store: Store, log, ping) -> tuple[incident.Deps, incident.Policy]:
+    """Build the collaborators the incident logic is handed. The Sentry token is read now; the API key only when an
+    incident is opened, checked or closed. Raises UserError."""
+    if not cfg.sentry_org:
+        raise app.UserError("set sentry_org, sentry_token_cmd and incident_vault_id in ~/.config/steward/config.toml")
+    try:
+        token = billing_mod.run_secret_cmd(cfg.sentry_token_cmd, "sentry_token_cmd")
+    except billing_mod.BillingError as e:
+        raise app.UserError(str(e)) from e
     from steward.managed import MODEL_IDS
 
     settings = incident.AgentSettings(model=MODEL_IDS.get(cfg.incident_model, cfg.incident_model),
                                       servers=incident.servers(cfg.incident_slack), vault_id=cfg.incident_vault_id)
-    deps = incident.Deps(sentry=Sentry(token, cfg.sentry_org), agent=incident.ManagedIncidents(key, store, settings),
-                         store=store, ping=ping, log=log)
+    agent = incident.OnDemandAgent(lambda: _keyed_incident_agent(cfg, store, settings))
+    deps = incident.Deps(sentry=Sentry(token, cfg.sentry_org), agent=agent, store=store, ping=ping, log=log)
     left = cfg.api_monthly_cap_usd - billing_mod.month_to_date(store) if cfg.api_monthly_cap_usd > 0 else float("inf")
     policy = incident.Policy(projects=cfg.sentry_projects, budget_usd=cfg.incident_budget_usd,
                              update_every=timedelta(minutes=cfg.incident_update_minutes),
