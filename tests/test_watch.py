@@ -41,6 +41,25 @@ def wgh(env):
     return g
 
 
+@pytest.fixture
+def calls(monkeypatch) -> list[str]:
+    """The PRs the watcher sent to review, each answered with a clean review."""
+    reviewed: list[str] = []
+
+    def fake_review_pr(key, cfg, paths, gh, runner, store, **kw):
+        reviewed.append(key)
+
+        class Out:
+            class review:  # noqa: N801
+                status = "ok"
+            md = Path("/tmp/fake-report.md")
+            data = {"status": "ok", "findings": []}
+        return Out()
+
+    monkeypatch.setattr("steward.app.review_pr", fake_review_pr)
+    return reviewed
+
+
 def test_baseline_dedupe_new_and_inbox(env, wgh, capsys, monkeypatch):
     monkeypatch.setenv("STEWARD_WATCH_INCLUDE_ASSIGNED", "true")
     rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
@@ -117,21 +136,8 @@ def test_single_instance_lock(env, wgh, capsys):
     assert len(notes(env)) == 1  # lock released: runs normally
 
 
-def test_auto_mode_caps(env, wgh, capsys, monkeypatch):
+def test_auto_mode_caps(env, wgh, capsys, monkeypatch, calls):
     run(capsys, ["watch"], wgh)
-    calls: list[str] = []
-
-    def fake_review_pr(key, cfg, paths, gh, runner, store, **kw):
-        calls.append(key)
-
-        class Out:
-            class review:  # noqa: N801
-                status = "ok"
-            md = Path("/tmp/fake-report.md")
-            data = {"status": "ok", "findings": []}
-        return Out()
-
-    monkeypatch.setattr("steward.app.review_pr", fake_review_pr)
     monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
     monkeypatch.setenv("STEWARD_WATCH_REPOS", "acme,other")
     monkeypatch.setenv("STEWARD_AUTO_MAX_PER_RUN", "2")
@@ -158,21 +164,8 @@ def test_auto_mode_caps(env, wgh, capsys, monkeypatch):
     assert calls == []  # drained 42 and dequeued oversized 50; nothing left to re-run
 
 
-def test_queue_inbox_requeues_without_duplicate_new_notifications(env, wgh, capsys, monkeypatch):
+def test_queue_inbox_requeues_without_duplicate_new_notifications(env, wgh, capsys, monkeypatch, calls):
     run(capsys, ["watch"], wgh)  # baseline: acme/mono#7 and other/repo#3 land in inbox
-    calls: list[str] = []
-
-    def fake_review_pr(key, cfg, paths, gh, runner, store, **kw):
-        calls.append(key)
-
-        class Out:
-            class review:  # noqa: N801
-                status = "ok"
-            md = Path("/tmp/fake-report.md")
-            data = {"status": "ok", "findings": []}
-        return Out()
-
-    monkeypatch.setattr("steward.app.review_pr", fake_review_pr)
     monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
     monkeypatch.setenv("STEWARD_WATCH_REPOS", "acme,other")
     monkeypatch.setenv("STEWARD_AUTO_MAX_PER_RUN", "1")
@@ -489,22 +482,9 @@ def test_auto_post_submit_keeps_partial_reviews_private(env, remote, gh, capsys,
     assert gh.reviews == []
 
 
-def test_new_commits_after_my_review_are_re_reviewed(env, wgh, capsys, monkeypatch):
+def test_new_commits_after_my_review_are_re_reviewed(env, wgh, capsys, monkeypatch, calls):
     wgh.searches = {"review": [], "assigned": [], "changes": []}
     run(capsys, ["watch"], wgh)  # baseline empty
-    calls: list[str] = []
-
-    def fake_review_pr(key, cfg, paths, gh, runner, store, **kw):
-        calls.append(key)
-
-        class Out:
-            class review:  # noqa: N801
-                status = "ok"
-            md = Path("/tmp/fake-report.md")
-            data = {"status": "ok", "findings": []}
-        return Out()
-
-    monkeypatch.setattr("steward.app.review_pr", fake_review_pr)
     monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
     monkeypatch.setenv("STEWARD_WATCH_REPOS", "acme")
 
@@ -533,22 +513,9 @@ def test_new_commits_after_my_review_are_re_reviewed(env, wgh, capsys, monkeypat
     assert rc == 0 and "waiting: 0" in out
 
 
-def test_re_requested_done_pr_stays_queued_past_the_cap(env, wgh, capsys, monkeypatch):
+def test_re_requested_done_pr_stays_queued_past_the_cap(env, wgh, capsys, monkeypatch, calls):
     wgh.searches = {"review": [], "assigned": [], "changes": []}
     run(capsys, ["watch"], wgh)  # baseline empty
-    calls: list[str] = []
-
-    def fake_review_pr(key, cfg, paths, gh, runner, store, **kw):
-        calls.append(key)
-
-        class Out:
-            class review:  # noqa: N801
-                status = "ok"
-            md = Path("/tmp/fake-report.md")
-            data = {"status": "ok", "findings": []}
-        return Out()
-
-    monkeypatch.setattr("steward.app.review_pr", fake_review_pr)
     monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
     monkeypatch.setenv("STEWARD_WATCH_REPOS", "acme")
     monkeypatch.setenv("STEWARD_AUTO_MAX_PER_RUN", "1")
