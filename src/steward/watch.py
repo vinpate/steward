@@ -74,6 +74,16 @@ def reviews_itself(cfg: Config, repo: str) -> bool:
     return cfg.watch_mode == "auto" and repo_allowed(repo, cfg.auto_scope)
 
 
+def cost_note(cost_usd: float, billing: str, engine: str) -> str:
+    """What one review cost, for its notification. Only API credits are money: plan usage is an estimate at API
+    prices that counts against the plan's limits, and the Antigravity CLI reports no cost."""
+    if engine == "agy":
+        return "Cost: none reported (Google subscription)."
+    if billing == "api":
+        return f"Cost: ${cost_usd:.2f} in API credits."
+    return f"Cost: ~${cost_usd:.2f} of plan usage, not billed."
+
+
 def effective_auto_post(cfg: Config, repo: str, visibility: str, *, review_status: str, unverified: int) -> str:
     """'submit' only for complete reviews of private repos in auto_submit_repos; everything else stays a private draft."""
     if cfg.auto_post != "submit":

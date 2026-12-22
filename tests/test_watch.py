@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from steward import cli, launchd, notify
+from steward import cli, launchd, notify, watch
 from steward.config import Paths
 from tests.conftest import FakeGitHub
 
@@ -53,7 +53,7 @@ def calls(monkeypatch) -> list[str]:
             class review:  # noqa: N801
                 status = "ok"
             md = Path("/tmp/fake-report.md")
-            data = {"status": "ok", "findings": []}
+            data = {"status": "ok", "findings": [], "cost_usd": 0.8449, "billing": "plan", "engine": "steward"}
         return Out()
 
     monkeypatch.setattr("steward.app.review_pr", fake_review_pr)
@@ -148,8 +148,11 @@ def test_auto_mode_caps(env, wgh, capsys, monkeypatch, calls):
     run(capsys, ["watch"], wgh)
     assert calls == ["acme/mono#40", "acme/mono#41"]
     ready = [x for x in notes(env) if x.startswith("Review ready: acme/mono#40|")]
-    assert ready == ["Review ready: acme/mono#40|n40. No issues found. Saved locally: steward show acme/mono#40.|"
-                     "https://github.com/acme/mono/pull/40"]
+    assert ready == ["Review ready: acme/mono#40|n40. No issues found. Cost: ~$0.84 of plan usage, not billed. "
+                     "Saved locally: steward show acme/mono#40.|https://github.com/acme/mono/pull/40"]
+    # only API credits are money; the Antigravity CLI reports no cost at all
+    assert watch.cost_note(1.5, "api", "managed") == "Cost: $1.50 in API credits."
+    assert watch.cost_note(0.0, "plan", "agy") == "Cost: none reported (Google subscription)."
     assert not any(x.startswith("PR review requested:") for x in notes(env))  # auto mode: outcomes only
     log = (Paths.from_env().state / "watch.log").read_text()
     assert "per-run cap reached" in log

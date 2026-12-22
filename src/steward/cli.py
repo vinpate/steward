@@ -374,8 +374,9 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
                 out = app.review_pr(w.key, cfg, paths, pr_gh, runner, store, opts=app.ReviewOptions(auto=True))
         except Exception as e:  # keep the watcher alive whatever happens in one review
             return False, f"{type(e).__name__}: {e}"
+        cost = watch.cost_note(float(out.data["cost_usd"]), str(out.data["billing"]), str(out.data["engine"]))
         if out.review.status == "failed":
-            return False, f"the review failed; report: {out.md}"
+            return False, f"the review failed. {cost} Report: {out.md}"
         where = f"saved locally: steward show {w.key}"
         if cfg.auto_post:
             try:
@@ -400,7 +401,7 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
             except (app.UserError, GhError) as e:
                 wlog(f"auto: could not post {w.key}: {e}")
                 where = f"not posted: steward post {w.key}"
-        return True, f"{post.summary_line(out.data)} {where[:1].upper()}{where[1:]}."
+        return True, f"{post.summary_line(out.data)} {cost} {where[:1].upper()}{where[1:]}."
 
     if args.dry_run:
         return _watch_preview(cfg, store, accounts, wlog)
