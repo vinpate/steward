@@ -14,11 +14,27 @@ from steward.store import now
 
 REPORT_VERSION = 1
 
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.DOTALL)
+_UNESCAPED_DOLLAR = re.compile(r"(?<!\\)((?:\\\\)*)\$")
+
+
+def _escape_math(s: str) -> str:
+    """Escape unescaped `$` outside balanced code spans so GitHub does not parse prose as LaTeX."""
+    out: list[str] = []
+    pos = 0
+    for m in _CODE_SPAN.finditer(s):
+        out.append(_UNESCAPED_DOLLAR.sub(r"\1\\$", s[pos : m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_UNESCAPED_DOLLAR.sub(r"\1\\$", s[pos:]))
+    return "".join(out)
+
 
 def safe_md(s: str) -> str:
-    """Neutralise markup in model-written text: no @mentions, raw HTML or remote images."""
+    """Neutralise markup in model-written text: no @mentions, raw HTML, remote images or LaTeX math."""
     s = s.replace("<", "&lt;").replace("![", "!\\[")
-    return re.sub(r"@(?=\w)", "@​", s)
+    s = re.sub(r"@(?=\w)", "@​", s)
+    return _escape_math(s)
 
 
 def base_name(ch: Change) -> str:

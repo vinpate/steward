@@ -317,3 +317,41 @@ def test_open_review_commit_tracks_latest_unresolved_review(monkeypatch):
         {"user": {"login": "me"}, "state": "APPROVED", "commit_id": "c2"},
     ])
     assert GitHub().open_review_commit("acme/mono", 7, "me") == ""
+
+
+def test_safe_md_escapes_math_outside_code_spans():
+    from steward import post, report
+
+    evidence = (
+        "metal/scripts/on-host.sh:350 if [[ $status -eq 0 && -d /etc/qr-host ]]; then; "
+        'metal/scripts/on-host.sh:351 printf \'%s\\n\' "${settings[@]}"'
+    )
+    escaped = report.safe_md(evidence)
+    assert r"\$status" in escaped and r'"\${settings[@]}"' in escaped
+    assert report.safe_md("$$") == r"\$\$"
+    assert report.safe_md(r"\$a") == r"\$a"
+    assert report.safe_md(r"\\$a") == r"\\\$a"
+    assert report.safe_md("`$status` and $other") == r"`$status` and \$other"
+    assert report.safe_md("```sh\n$a $b\n```\n$c") == "```sh\n$a $b\n```\n\\$c"
+    assert report.safe_md("`if [[ $status && $x…") == r"`if [[ \$status && \$x…"
+
+    f = mk("a")
+    f.verdict = "CONFIRMED"
+    f.anchorable = True
+    f.summary = 'runs $status and "${settings[@]}"'
+    f.evidence = [evidence]
+    data = {
+        "status": "ok",
+        "change": {"head": "h" * 40, "files": ["a.py"]},
+        "findings": [f.to_dict()],
+    }
+    inline, fallback = post.pending_payload(data)
+    assert r"\$status" in inline["comments"][0]["body"]
+    assert r'"\${settings[@]}"' in inline["comments"][0]["body"]
+    assert r"\$status" in fallback["body"] and r'"\${settings[@]}"' in fallback["body"]
+    sub_inline, sub_fallback = post.submitted_payload(data, "REQUEST_CHANGES")
+    assert r"\$status" in sub_inline["comments"][0]["body"]
+    assert r'"\${settings[@]}"' in sub_inline["comments"][0]["body"]
+    assert r"\$status" in sub_fallback["body"] and r'"\${settings[@]}"' in sub_fallback["body"]
+    cmt = post.comment_markdown(data)
+    assert r"\$status" in cmt and r'"\${settings[@]}"' in cmt
