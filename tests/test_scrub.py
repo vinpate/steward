@@ -42,7 +42,11 @@ class ScrubGitHub(FakeGitHub):
         self.search_queries.append(query)
         if self.search_fails:
             raise GhError("HTTP 502 Bad Gateway")
-        return list(self.search_items)
+        if "is:pull-request" not in query and "is:issue" not in query:
+            raise GhError("gh: Query must include 'is:issue' or 'is:pull-request' (HTTP 422)")
+        if "is:pull-request" in query:
+            return [it for it in self.search_items if "pull_request" in it]
+        return [it for it in self.search_items if "pull_request" not in it]
 
     def api_get(self, path: str) -> Any:
         if path in self.get_errors:
@@ -388,6 +392,20 @@ def test_apply_logs_backup_before_write_and_uses_correct_endpoints(env):
     store.close()
 
 
+def test_collect_targets_qualifies_queries_and_finds_prs_and_issues():
+    gh = ScrubGitHub(login="me")
+    gh.search_items = [
+        _pr_search_item("acme/mono", 10, "PR body", is_pr=True),
+        _pr_search_item("acme/mono", 20, "Issue body", is_pr=False),
+    ]
+    targets = scrub.collect_targets([gh], ["acme"], "2026-12-21T00:00:00Z")
+    assert len(gh.search_queries) == 2
+    assert all("is:pull-request" in q or "is:issue" in q for q in gh.search_queries)
+    assert gh.search_queries[0] == "is:pull-request involves:me updated:>=2026-12-21T00:00:00Z"
+    assert gh.search_queries[1] == "is:issue involves:me updated:>=2026-12-21T00:00:00Z"
+    assert {(t.kind, t.number) for t in targets} == {("pr", 10), ("issue", 20)}
+
+
 def test_apply_multi_account_fallback_on_403(env):
     store = Store(Paths.from_env().db)
     main = "Fix the retry loop so transient 502 responses are retried up to three times."
@@ -728,13 +746,13 @@ def test_github_rest_helpers_use_expected_gh_args(monkeypatch):
     g = GitHub()
     assert g.api_get("repos/a/b/pulls/1") == {"ok": True}
     assert g.api_write("PATCH", "repos/a/b/pulls/1", {"body": "hi"}) == {"ok": True}
-    assert g.search_issues("involves:me updated:>=2026-12-01", per_page=25) == [{"number": 1}]
+    assert g.search_issues("is:pull-request involves:me updated:>=2026-12-01", per_page=25) == [{"number": 1}]
 
     assert calls[0][0] == ["gh", "api", "repos/a/b/pulls/1"]
     assert calls[1][0] == ["gh", "api", "-X", "PATCH", "repos/a/b/pulls/1", "--input", "-"]
     assert json.loads(calls[1][1] or "") == {"body": "hi"}
     assert calls[2][0][:4] == ["gh", "api", "-X", "GET", "search/issues"][:4]
-    assert "-X" in calls[2][0] and "GET" in calls[2][0] and "q=involves:me updated:>=2026-12-01" in calls[2][0]
+    assert "-X" in calls[2][0] and "GET" in calls[2][0] and "q=is:pull-request involves:me updated:>=2026-12-01" in calls[2][0]
 
 
 def test_parse_since_formats():

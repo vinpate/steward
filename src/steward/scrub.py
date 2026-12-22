@@ -512,21 +512,23 @@ def collect_targets(
     discovered: dict[tuple[str, int, bool], tuple[dict[str, Any], list[tuple[GitHub, str]]]] = {}
     for gh in accounts:
         me = gh.whoami()
-        items = gh.search_issues(f"involves:{me} updated:>={since_iso}", per_page=50)
-        for item in items:
-            repo = _repo_from_item(item)
-            number = item.get("number")
-            if not repo or not isinstance(number, int):
-                continue
-            if not repo_allowed(repo, scope):
-                continue
-            if repo_filter and not repo_allowed(repo, [repo_filter]):
-                continue
-            key = (repo, number, "pull_request" in item)
-            if key not in discovered:
-                discovered[key] = (item, [(gh, me)])
-            else:
-                discovered[key][1].append((gh, me))
+        for qualifier in ("is:pull-request", "is:issue"):
+            items = gh.search_issues(f"{qualifier} involves:{me} updated:>={since_iso}", per_page=50)
+            for item in items:
+                repo = _repo_from_item(item)
+                number = item.get("number")
+                if not repo or not isinstance(number, int):
+                    continue
+                if not repo_allowed(repo, scope):
+                    continue
+                if repo_filter and not repo_allowed(repo, [repo_filter]):
+                    continue
+                is_pr = qualifier == "is:pull-request" or "pull_request" in item
+                key = (repo, number, is_pr)
+                if key not in discovered:
+                    discovered[key] = (item, [(gh, me)])
+                elif not any(g.config_dir == gh.config_dir and login == me for g, login in discovered[key][1]):
+                    discovered[key][1].append((gh, me))
     targets: list[Target] = []
     for (repo, number, is_pr), (item, seen) in discovered.items():
         targets.extend(_collect_item_targets(repo, number, is_pr, item, seen, since_iso, errors=errors))
