@@ -8,6 +8,7 @@ import re
 import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from steward.gitops import valid_repo
 
@@ -118,3 +119,31 @@ class GitHub:
 
     def comment(self, repo: str, number: int, body_file: Path) -> None:
         self._run("pr", "comment", str(number), "-R", repo, "--body-file", str(body_file))
+
+    def api_get(self, path: str) -> Any:
+        p = self._run("api", path)
+        return json.loads(p.stdout or "null")
+
+    def api_write(self, method: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        p = self._run("api", "-X", method, path, "--input", "-", input_text=json.dumps(payload))
+        return json.loads(p.stdout or "{}")
+
+    def search_issues(self, query: str, per_page: int = 50) -> list[dict[str, Any]]:
+        p = self._run(
+            "api", "-X", "GET", "search/issues",
+            "-f", f"q={query}", "-f", "sort=updated", "-f", "order=desc", "-f", f"per_page={per_page}",
+        )
+        data = json.loads(p.stdout or "{}")
+        return list(data.get("items") or [])
+
+    def current_branch_pr(self) -> tuple[str, int] | None:
+        p = self._run("pr", "view", "--json", "url,number", check=False)
+        if p.returncode != 0 or not p.stdout.strip():
+            return None
+        data = json.loads(p.stdout)
+        url = str(data.get("url") or "")
+        m = _URL.match(url)
+        if not m:
+            return None
+        repo = f"{m.group(1)}/{m.group(2)}"
+        return (repo, int(m.group(3))) if valid_repo(repo) else None

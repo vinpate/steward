@@ -36,6 +36,7 @@ Reviews run on Linux and macOS; `steward watch install` requires macOS (`launchd
 | `steward post <PR> [--submit\|--comment] [-y]` | post a saved review (refuses if the PR has new commits) |
 | `steward show <PR> [--json]` | print the latest saved review |
 | `steward watch [install\|uninstall]` | run or manage the periodic watcher (`--dry-run`, `--reset`, `--queue-inbox`, `--test-notification`) |
+| `steward scrub [PR \| --since 24h] [--apply\|--check\|--log]` | find or strip trailing attribution footers on your own GitHub posts (`-R owner/repo` scopes; defaults to dry-run) |
 | `steward inbox [clear]` | list or clear PRs waiting for review |
 | `steward stats [--days 30]` | show review counts, findings, and estimated spend |
 | `steward sentry [ISSUE] [--close]` | open, list, or close a Sentry incident commander session |
@@ -53,6 +54,7 @@ Reports are saved in `~/.local/share/steward/reviews/` as `<repo>-<pr>-<sha>.md`
 | Pipeline & prompts | `src/steward/pipeline.py`, `src/steward/agents.py`, `src/steward/findings.py`, `src/steward/prompts/` |
 | Confinement & safety | `src/steward/gitops.py`, `src/steward/runner.py`, `src/steward/post.py`, `src/steward/report.py` (strips PR configs/symlinks, read-only tools, base-commit rules, markdown neutralization; not an OS sandbox) |
 | Watcher & notifications | `src/steward/watch.py`, `src/steward/launchd.py`, `src/steward/notify.py` |
+| Attribution hygiene (`scrub`) | `src/steward/scrub.py`, `[scrub]` in `steward config --init` (`scrub_mode`, `scrub_repos`, `scrub_gh_configs`, `scrub_max_per_run`) |
 | Sentry incidents | `src/steward/incident.py`, `src/steward/sentry.py` |
 | Tests & CI | `Makefile`, `.github/workflows/ci.yml` (`make test`, `make test-fast`, `make lint`) |
 

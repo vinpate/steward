@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from steward.findings import Finding, comment_body
 from steward.report import safe_md
+from steward.scrub import strip_footer_only
 
 
 def _count_phrase(count: int, singular: str, plural: str) -> str:
@@ -82,12 +83,12 @@ def pending_payload(data: dict) -> tuple[dict, dict]:
     anchored = [f for f in fs if f.anchorable]
     files = set(data["change"]["files"])
     comments = [
-        {"path": f.file, "line": f.line, "side": "RIGHT", "body": safe_md(comment_body(f))}
+        {"path": f.file, "line": f.line, "side": "RIGHT", "body": strip_footer_only(safe_md(comment_body(f)))}
         for f in anchored
         if f.file in files
     ]
     inline = {"commit_id": head, "comments": comments}
-    fallback = {"commit_id": head, "body": _finding_bullets(fs)}
+    fallback = {"commit_id": head, "body": strip_footer_only(_finding_bullets(fs))}
     return inline, fallback
 
 
@@ -100,15 +101,15 @@ def submitted_payload(data: dict, event: str) -> tuple[dict, dict]:
     anchored_ids = {id(f) for f in anchored}
     unanchored = [f for f in fs if id(f) not in anchored_ids]
     comments = [
-        {"path": f.file, "line": f.line, "side": "RIGHT", "body": safe_md(comment_body(f))}
+        {"path": f.file, "line": f.line, "side": "RIGHT", "body": strip_footer_only(safe_md(comment_body(f)))}
         for f in anchored
     ]
     summary = summary_line(data)
-    inline_body = summary + ("\n\n" + _finding_bullets(unanchored) if unanchored else "")
+    inline_body = strip_footer_only(summary + ("\n\n" + _finding_bullets(unanchored) if unanchored else ""))
     inline: dict = {"commit_id": head, "event": event, "body": inline_body}
     if comments:
         inline["comments"] = comments
-    fallback_body = summary + ("\n\n" + _finding_bullets(fs) if fs else "")
+    fallback_body = strip_footer_only(summary + ("\n\n" + _finding_bullets(fs) if fs else ""))
     fallback: dict = {"commit_id": head, "event": event, "body": fallback_body}
     return inline, fallback
 
@@ -116,4 +117,4 @@ def submitted_payload(data: dict, event: str) -> tuple[dict, dict]:
 def comment_markdown(data: dict) -> str:
     """The same text a submitted review carries: the summary, then every finding."""
     fs = [Finding.from_dict(f) for f in data["findings"]]
-    return summary_line(data) + ("\n\n" + _finding_bullets(fs) if fs else "")
+    return strip_footer_only(summary_line(data) + ("\n\n" + _finding_bullets(fs) if fs else ""))

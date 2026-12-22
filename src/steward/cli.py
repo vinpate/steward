@@ -1,4 +1,4 @@
-"""Command line: steward pr | branch | post | show | inbox | watch | stats | doctor | config."""
+"""Command line: steward pr | branch | post | show | inbox | watch | scrub | stats | doctor | config."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from steward import __version__, app, doctor, incident, launchd, post, report, watch
+from steward import __version__, app, doctor, incident, launchd, post, report, scrub, watch
 from steward import billing as billing_mod
 from steward.config import BILLINGS, ENGINES, EXAMPLE_TOML, Config, Paths, repo_allowed
 from steward.github import GhError, GitHub
@@ -23,7 +23,7 @@ from steward.runner import Runner
 from steward.sentry import Sentry, SentryError
 from steward.store import Store, now
 
-COMMANDS = {"pr", "PR", "review", "branch", "post", "show", "inbox", "watch", "stats", "doctor", "config", "managed", "sentry", "version", "-h", "--help"}
+COMMANDS = {"pr", "PR", "review", "branch", "post", "show", "inbox", "watch", "scrub", "stats", "doctor", "config", "managed", "sentry", "version", "-h", "--help"}
 
 
 def _review_opts(p: argparse.ArgumentParser) -> None:
@@ -84,6 +84,13 @@ def parser() -> argparse.ArgumentParser:
     se = sub.add_parser("sentry", help="incident commander: open, list or close incidents for Sentry issues")
     se.add_argument("issue", nargs="?", help="Sentry issue ID or short ID (PROJECT-1A3); none = list incidents")
     se.add_argument("--close", action="store_true", help="post a closing update and end the incident's session")
+    sc = sub.add_parser("scrub", help="find or strip trailing attribution footers on your GitHub posts")
+    sc.add_argument("target", nargs="?", help="123 | owner/repo#123 | https://github.com/o/r/pull/123")
+    sc.add_argument("-R", "--repo", help="owner/repo filter or repo for a bare PR number")
+    sc.add_argument("--since", help="sweep recent activity (e.g. 24h, 7d, 2026-12-01)")
+    sc.add_argument("--apply", action="store_true", help="edit Tier 1 footers (default is dry-run)")
+    sc.add_argument("--check", action="store_true", help="exit 1 if any finding exists; never writes")
+    sc.add_argument("--log", action="store_true", help="print recent scrub backups from the local log")
     sub.add_parser("version")
     return ap
 
@@ -292,6 +299,8 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
         return _managed_cleanup(cfg, store)
     if args.cmd == "sentry":
         return _sentry(args, cfg, store)
+    if args.cmd == "scrub":
+        return _scrub(args, cfg, gh, store)
     raise app.UserError(f"unknown command {args.cmd}")
 
 
@@ -411,6 +420,8 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
         rc = watch.check(cfg, store, accounts, wlog, review=_usable_reviewer(cfg, store, auto_review, wlog))
         if cfg.sentry_org:
             rc = max(rc, _sentry_watch(cfg, store, wlog))
+        if cfg.scrub_mode:
+            rc = max(rc, _scrub_watch(cfg, store, gh, wlog))
         return rc
 
 
@@ -460,6 +471,94 @@ def _sentry_watch(cfg: Config, store: Store, log) -> int:
             log(f"sentry: {e}")
         return 1
     return incident.run_watch(deps, policy, datetime.now(UTC))
+
+
+def _scrub_accounts(cfg: Config, gh: GitHub) -> list[GitHub]:
+    dirs = cfg.scrub_gh_configs or cfg.watch_gh_configs
+    return [gh.for_config(os.path.expanduser(d)) for d in dirs] or [gh]
+
+
+def _single_pr_accounts(cfg: Config, gh: GitHub) -> list[GitHub]:
+    accounts = [gh]
+    seen = {gh.config_dir}
+    for cand in _scrub_accounts(cfg, gh):
+        if cand.config_dir not in seen:
+            accounts.append(cand)
+            seen.add(cand.config_dir)
+    return accounts
+
+
+def _scrub_watch(cfg: Config, store: Store, gh: GitHub, log) -> int:
+    return scrub.run_watch(cfg, store, _scrub_accounts(cfg, gh), log, now_dt=datetime.now(UTC))
+
+
+def _print_scrub_log(store: Store) -> int:
+    rows = store.recent_scrubs()
+    if not rows:
+        print("no scrub edits recorded")
+        return 0
+    for r in rows:
+        first_line = str(r["matched"]).splitlines()[0] if r["matched"] else ""
+        print(f"{r['at']}  {r['kind']:<14}  {r['url']}\n    matched: {first_line[:120]}")
+    return 0
+
+
+def _scrub(args: argparse.Namespace, cfg: Config, gh: GitHub, store: Store) -> int:
+    if args.check and args.apply:
+        raise app.UserError("--check and --apply cannot be used together")
+    if args.log:
+        return _print_scrub_log(store)
+    if args.since and args.target:
+        raise app.UserError("pass either a PR target or --since, not both")
+    if args.since:
+        try:
+            since_iso = scrub.parse_since(args.since, datetime.now(UTC))
+        except ValueError as e:
+            raise app.UserError(str(e)) from e
+        accounts = _scrub_accounts(cfg, gh)
+        scope = [args.repo] if args.repo else cfg.scrub_scope
+        targets = scrub.collect_targets(accounts, scope, since_iso, repo_filter=args.repo)
+    else:
+        if args.target:
+            repo, num = app.resolve_target(args.target, args.repo, gh)
+        else:
+            current = gh.current_branch_pr()
+            if current is None:
+                raise app.UserError("pass a PR target or --since (e.g. 24h), or run on a branch with a PR")
+            repo, num = current
+        accounts = _single_pr_accounts(cfg, gh)
+        targets = scrub.collect_pr_targets(accounts, repo, num)
+    accounts_by_cfg = {a.config_dir: a for a in accounts}
+    actions: list[scrub.Action] = []
+    for target in targets:
+        if target.title:
+            tf = scrub.analyze_title(target.title)
+            if tf is not None:
+                actions.append(scrub.Action(target, "alert", tf.reason, tf.matched, target.title))
+        bf = scrub.analyze_body(target.body)
+        if bf is None:
+            continue
+        if bf.tier == "alert":
+            actions.append(scrub.Action(target, "alert", bf.reason, bf.matched, target.body))
+        elif args.apply:
+            act = scrub.apply_target(target, accounts_by_cfg, store)
+            actions.append(act)
+            if act.residual_alert is not None:
+                ra = act.residual_alert
+                actions.append(scrub.Action(target, "alert", ra.reason, ra.matched, act.new_body))
+        else:
+            actions.append(scrub.Action(target, "dry_run", bf.reason, bf.matched, bf.new_body))
+    if not actions:
+        print("clean (0 findings)")
+        return 0
+    for act in actions:
+        snippet = act.matched.splitlines()[0][:100] if act.matched else ""
+        print(f"{act.status:<8} {act.target.kind:<14} {act.target.url}  [{act.reason}]  {snippet}")
+    if args.check:
+        return 1 if any(a.status in ("dry_run", "alert") for a in actions) else 0
+    if args.apply:
+        return 1 if any(a.status == "error" for a in actions) else 0
+    return 0
 
 
 def _print_incidents(store: Store) -> int:

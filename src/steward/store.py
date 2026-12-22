@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS incidents (
   issue TEXT PRIMARY KEY, short_id TEXT, title TEXT, sentry_url TEXT, session TEXT, ticket TEXT,
   status TEXT, opened TEXT, checked TEXT, cost_usd REAL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS scrub_log (
+  id INTEGER PRIMARY KEY, at TEXT, repo TEXT, kind TEXT, url TEXT,
+  matched TEXT, original_body TEXT, new_body TEXT);
 """
 INCIDENT_FIELDS = ("issue", "short_id", "title", "sentry_url", "session", "ticket", "status", "opened", "checked", "cost_usd")
 MIGRATIONS = ["ALTER TABLE runs ADD COLUMN engine TEXT DEFAULT 'steward'", "ALTER TABLE runs ADD COLUMN billing TEXT DEFAULT 'plan'"]
@@ -198,3 +201,18 @@ class Store:
             return False
         self.put(f"once:{key}", now.isoformat())
         return True
+
+    # --- scrub ---
+    def log_scrub(self, *, repo: str, kind: str, url: str, matched: str, original_body: str, new_body: str) -> None:
+        self.db.execute(
+            "INSERT INTO scrub_log (at, repo, kind, url, matched, original_body, new_body) VALUES (?,?,?,?,?,?,?)",
+            (now(), repo, kind, url, matched, original_body, new_body),
+        )
+
+    def recent_scrubs(self, limit: int = 20) -> list[dict]:
+        fields = ("id", "at", "repo", "kind", "url", "matched", "original_body", "new_body")
+        rows = self.db.execute(
+            f"SELECT {', '.join(fields)} FROM scrub_log ORDER BY id DESC LIMIT ?",  # noqa: S608 - fixed columns
+            (limit,),
+        ).fetchall()
+        return [dict(zip(fields, r, strict=True)) for r in rows]

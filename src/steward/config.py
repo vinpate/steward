@@ -57,6 +57,7 @@ BILLINGS = ("plan", "api")
 POST_MODES = ("", "pending", "submit", "comment")
 BLOCKING_VERDICTS = ("request_changes", "comment")
 EFFORTS = ("", "low", "medium", "high", "xhigh", "max")  # "" = the model's default
+SCRUB_MODES = ("", "notify", "auto")
 DEFAULT_AREA_ROOTS = ["packages", "apps", "services", "libs", "crates", "modules", "projects", "plugins", "tools"]
 DEFAULT_WATCH_IGNORE_AUTHORS = ["dependabot"]
 SPECIALISTS = ("correctness", "security", "tests", "architecture")
@@ -122,6 +123,11 @@ class Config:
     incident_budget_usd: float = 10.0  # hard cap per incident session, enforced by the platform
     incident_update_minutes: int = 15
     incident_max_per_run: int = 1
+    # --- scrub ---
+    scrub_mode: str = ""  # "" (off) | notify | auto
+    scrub_repos: list[str] = field(default_factory=list)  # owners or owner/repo; empty falls back to watch_repos
+    scrub_gh_configs: list[str] = field(default_factory=list)  # gh config folders; empty falls back to watch_gh_configs
+    scrub_max_per_run: int = 10
     # --- notifications ---
     notify_cmd: str = ""  # executable called as: CMD TITLE MESSAGE URL
 
@@ -143,6 +149,11 @@ class Config:
     def auto_scope(self) -> list[str]:
         """The owners or owner/repo the watcher reviews on its own in auto mode."""
         return self.auto_repos or self.watch_repos
+
+    @property
+    def scrub_scope(self) -> list[str]:
+        """The owners or owner/repo the scrubber inspects."""
+        return self.scrub_repos or self.watch_repos
 
     @property
     def effective_verifier_model(self) -> str:
@@ -202,6 +213,7 @@ class Config:
             if getattr(cfg, key) not in BILLINGS:
                 raise ValueError(f"{key} must be one of {', '.join(BILLINGS)}")
         _check_sentry(cfg)
+        _check_scrub(cfg)
         _check_agent_models(cfg.agent_models)
         _check_verifier_engine(cfg.verifier_engine)
         for key in ("effort", "verifier_effort"):
@@ -226,6 +238,15 @@ def _check_sentry(cfg: Config) -> None:
     missing = [k for k in ("sentry_token_cmd", "incident_vault_id") if cfg.sentry_org and not getattr(cfg, k)]
     if missing:
         raise ValueError(f"sentry_org needs {' and '.join(missing)}")
+
+
+def _check_scrub(cfg: Config) -> None:
+    if cfg.scrub_mode not in SCRUB_MODES:
+        raise ValueError("scrub_mode must be empty, 'notify' or 'auto'")
+    if cfg.scrub_mode == "auto" and not cfg.scrub_scope:
+        raise ValueError("scrub_mode = 'auto' needs scrub_repos or watch_repos")
+    if cfg.scrub_max_per_run < 1:
+        raise ValueError("scrub_max_per_run must be at least 1")
 
 
 def repo_allowed(repo: str, allow: list[str]) -> bool:
@@ -323,6 +344,12 @@ EXAMPLE_TOML = """\
 # incident_budget_usd = 10.0          # hard cap per incident session
 # incident_update_minutes = 15        # check-in interval for open incidents
 # incident_max_per_run = 1
+
+[scrub]
+# scrub_mode = ""                     # "" (off) | "notify" (alert only) | "auto" (strip trailing footers, alert on prose)
+# scrub_repos = []                    # owners or owner/repo; empty falls back to watch_repos
+# scrub_gh_configs = []               # gh config folders; empty falls back to watch_gh_configs
+# scrub_max_per_run = 10
 
 [notify]
 # notify_cmd = "/Users/me/.local/bin/my-notify"  # called as: CMD TITLE MESSAGE URL
