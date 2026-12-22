@@ -294,13 +294,16 @@ def test_watch_searches_every_gh_login(env, capsys):
     work.searches["review"] = [item("corp/vm", 20, "Dirty log"), item("me/side", 1, "Side")]
     work.prs[("corp/vm", 20)] = {"changedFiles": 3}
     personal.prs[("me/side", 1)] = {"changedFiles": 1}
-    store, cfg = Store(Paths.from_env().db), Config(watch_mode="auto", watch_repos=["me", "corp"])
+    # a bare Config has no notify_cmd: without the fixture's, each run sent real banners for these made-up PRs
+    store, cfg = Store(Paths.from_env().db), Config(watch_mode="auto", watch_repos=["me", "corp"],
+                                                     notify_cmd=os.environ["STEWARD_NOTIFY_CMD"])
     store.put("baselined", "1")
     reviewed: list[tuple[str, str]] = []
     rc = watch.check(cfg, store, [personal, work], lambda m: None,
                      review=lambda w: (reviewed.append((w.key, w.gh_config)), (True, "/r.md"))[1])
     assert rc == 0 and sorted(store.seen_keys()) == ["corp/vm#20", "me/side#1"]
     assert ("corp/vm#20", "/gh/work") in reviewed and ("me/side#1", "/gh/personal") in reviewed  # each by its own login
+    assert sorted(x.split("|")[0] for x in notes(env)) == ["Review ready: corp/vm#20", "Review ready: me/side#1"]
     work.search_fails = True  # one login failing must not look like "nothing waiting" and forget the other's PRs
     assert watch.check(cfg, store, [personal, work], lambda m: None) == 1
     assert sorted(store.seen_keys()) == ["corp/vm#20", "me/side#1"]
