@@ -350,12 +350,15 @@ def test_github_login_folder_reaches_gh(monkeypatch):
     seen = {}
 
     def fake_run(cmd, **kw):
-        seen.update(kw.get("env") or {})
+        seen.update(kw)
         return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr("steward.github.subprocess.run", fake_run)
     GitHub().for_config("/gh/work").auth_ok()
-    assert seen.get("GH_CONFIG_DIR") == "/gh/work"
+    assert seen["env"]["GH_CONFIG_DIR"] == "/gh/work"
+    assert seen["cwd"] == "/"  # a mise shim started in the caller's folder would pick that folder's login instead
+    GitHub().auth_ok()
+    assert seen["env"] is None and seen["cwd"] is None  # no login chosen: the caller's folder still decides
 
 
 def test_watch_skips_dependabot_by_default_but_manual_review_works(env, remote, gh, capsys, monkeypatch):

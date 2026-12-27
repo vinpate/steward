@@ -237,7 +237,7 @@ def check(
             if ran >= cfg.auto_max_per_run:
                 log("auto: per-run cap reached; the rest stays in the inbox")
                 break
-            gh = next((a for a in accounts if a.config_dir == w.gh_config), accounts[0])
+            gh = next((a for a in accounts if a.config_dir == w.gh_config), accounts[0]).for_repo(w.repo, cfg.gh_logins)
             try:
                 files = int(gh.pr_view(w.repo, w.number).get("changedFiles") or 0)
             except (GhError, ValueError) as e:

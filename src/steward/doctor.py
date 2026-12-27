@@ -95,6 +95,7 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
             c.passed("gh is logged in")
         else:
             c.failed("gh is not logged in (run: gh auth login)")
+        check_gh_logins(cfg.gh_logins, gh, c)
     needs_claude = (
         engine in ("steward", "code-review")
         if engine
@@ -183,6 +184,17 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
         check_sentry(cfg, c)
     print(f"\n{c.ok} ok, {c.warn} warnings, {c.fail} failures")
     return 0 if c.fail == 0 else 1
+
+
+def check_gh_logins(entries: list[str], gh: GitHub, c: Checks) -> None:
+    for entry in entries:
+        name, folder = entry.split("=", 1)
+        if not Path(folder).is_dir():
+            c.failed(f"gh login for {name}: no folder {folder} (run: GH_CONFIG_DIR={folder} gh auth login)")
+        elif not gh.for_config(folder).auth_ok():
+            c.failed(f"gh login for {name}: {folder} is not logged in (run: GH_CONFIG_DIR={folder} gh auth login)")
+        else:
+            c.passed(f"gh login for {name}: {folder}")
 
 
 def check_sentry(cfg: Config, c: Checks) -> None:

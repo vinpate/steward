@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -85,6 +86,7 @@ class Config:
     max_total_bytes: int = 600_000
     max_rule_files: int = 40
     rules_inline_bytes: int = 24_000
+    gh_logins: list[str] = field(default_factory=list)  # "OWNER=FOLDER" or "OWNER/REPO=FOLDER": the gh config folder used there
     keep_api_key: bool = False  # True = billing=api may take its key from ANTHROPIC_API_KEY (plan billing always removes it)
     # --- engines and billing ---
     engine: str = "steward"  # steward | code-review | managed | agy  (manual reviews)
@@ -215,6 +217,7 @@ class Config:
         _check_sentry(cfg)
         _check_scrub(cfg)
         _check_agent_models(cfg.agent_models)
+        cfg.gh_logins = _parse_gh_logins(cfg.gh_logins)
         _check_verifier_engine(cfg.verifier_engine)
         for key in ("effort", "verifier_effort"):
             if getattr(cfg, key) not in EFFORTS:
@@ -232,6 +235,26 @@ def _check_agent_models(entries: list[str]) -> None:
         name, _, model = x.partition("=")
         if name not in SPECIALISTS or not model:
             raise ValueError(f"agent_models entry {x!r}: use reviewer=model with a reviewer from {', '.join(SPECIALISTS)}")
+
+
+def _parse_gh_logins(entries: list[str]) -> list[str]:
+    """The entries with ~ expanded. A relative folder is refused: git and gh run in different folders."""
+    parsed = []
+    for x in entries:
+        name, _, folder = (part.strip() for part in x.partition("="))
+        folder = os.path.expanduser(folder)
+        if not re.fullmatch(r"[\w.-]+(/[\w.-]+)?", name) or not os.path.isabs(folder):
+            raise ValueError(f"gh_logins entry {x!r}: use OWNER=FOLDER or OWNER/REPO=FOLDER with the full path (or ~) "
+                             "of a gh config folder")
+        parsed.append(f"{name}={folder}")
+    return parsed
+
+
+def gh_login(repo: str, entries: list[str]) -> str:
+    """The gh config folder that `entries` (gh_logins) name for `repo`: owner/repo beats owner; '' when none does."""
+    folders = {name.casefold(): folder for name, folder in (x.split("=", 1) for x in entries)}
+    target = repo.casefold()
+    return folders.get(target) or folders.get(target.split("/")[0], "")
 
 
 def _check_sentry(cfg: Config) -> None:
@@ -301,6 +324,9 @@ EXAMPLE_TOML = """\
 # light_lines = 40                   # changes up to this size get correctness + security only
 # min_confidence = 80                # verifier threshold
 # area_roots = ["packages", "apps", "services", "libs", "crates", "modules", "projects", "plugins", "tools"]
+# gh_logins = ["acme=~/.config/gh/acme", "acme/site=~/.config/gh/acme-bot"]   # the gh login (GH_CONFIG_DIR) for these repos; empty = current
+#   To review as a separate bot account, sign it in once with `GH_CONFIG_DIR=<folder> gh auth login`, then name that
+#   folder for the owner. Reviews are then posted as the bot.
 # keep_api_key = false               # true = billing=api may read its key from ANTHROPIC_API_KEY
 
 [engines]

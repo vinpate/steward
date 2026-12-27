@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import json
 import os
 import shutil
@@ -16,7 +15,7 @@ from pathlib import Path
 
 from steward import __version__, app, doctor, incident, launchd, post, report, scrub, watch
 from steward import billing as billing_mod
-from steward.config import BILLINGS, ENGINES, EXAMPLE_TOML, Config, Paths, repo_allowed
+from steward.config import BILLINGS, ENGINES, EXAMPLE_TOML, Config, Paths, gh_login, repo_allowed
 from steward.github import GhError, GitHub
 from steward.gitops import GitError
 from steward.runner import Runner
@@ -255,12 +254,14 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
             app.log("the review failed (usage limit or spend cap reached? run: steward doctor). Details in the report.")
             rc = 1
         elif args.cmd == "review" and args.post:
-            rc = _post(out.data, gh, args.post, args.yes, cfg.blocking_event)
+            pr_gh = gh.for_repo(out.data["change"]["repo"], cfg.gh_logins)
+            rc = _post(out.data, pr_gh, args.post, args.yes, cfg.blocking_event)
         print(f"REPORT: {out.md}")
         return rc
     if args.cmd == "post":
         mode = "comment" if args.comment else ("submit" if args.submit else "pending")
-        return _post(_load_saved(paths, gh, args.target, args.repo), gh, mode, args.yes, cfg.blocking_event)
+        data = _load_saved(paths, gh, args.target, args.repo)
+        return _post(data, gh.for_repo(data["change"]["repo"], cfg.gh_logins), mode, args.yes, cfg.blocking_event)
     if args.cmd == "show":
         data = _load_saved(paths, gh, args.target, args.repo)
         print(json.dumps(data, indent=1) if args.json else report.to_markdown(data))
@@ -376,11 +377,9 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
     accounts = [gh.for_config(os.path.expanduser(d)) for d in cfg.watch_gh_configs] or [gh]
 
     def auto_review(w: watch.Waiting) -> tuple[bool, str]:
-        pr_gh = gh.for_config(w.gh_config) if w.gh_config else gh
+        pr_gh = (gh.for_config(w.gh_config) if w.gh_config else gh).for_repo(w.repo, cfg.gh_logins)
         try:
-            # git's credential helper is `gh auth git-credential`: it must see the same login as gh
-            with _gh_config_env(w.gh_config):
-                out = app.review_pr(w.key, cfg, paths, pr_gh, runner, store, opts=app.ReviewOptions(auto=True))
+            out = app.review_pr(w.key, cfg, paths, pr_gh, runner, store, opts=app.ReviewOptions(auto=True))
         except Exception as e:  # keep the watcher alive whatever happens in one review
             return False, f"{type(e).__name__}: {e}"
         cost = watch.cost_note(float(out.data["cost_usd"]), str(out.data["billing"]), str(out.data["engine"]))
@@ -473,12 +472,17 @@ def _sentry_watch(cfg: Config, store: Store, log) -> int:
     return incident.run_watch(deps, policy, datetime.now(UTC))
 
 
-def _scrub_accounts(cfg: Config, gh: GitHub) -> list[GitHub]:
+def _scrub_accounts(cfg: Config, gh: GitHub, repo: str | None = None) -> list[GitHub]:
+    """The logins a sweep searches with; only its own when gh_logins names `repo`."""
+    if repo and gh_login(repo, cfg.gh_logins):
+        return [gh.for_repo(repo, cfg.gh_logins)]
     dirs = cfg.scrub_gh_configs or cfg.watch_gh_configs
     return [gh.for_config(os.path.expanduser(d)) for d in dirs] or [gh]
 
 
-def _single_pr_accounts(cfg: Config, gh: GitHub) -> list[GitHub]:
+def _single_pr_accounts(cfg: Config, gh: GitHub, repo: str) -> list[GitHub]:
+    if gh_login(repo, cfg.gh_logins):
+        return [gh.for_repo(repo, cfg.gh_logins)]
     accounts = [gh]
     seen = {gh.config_dir}
     for cand in _scrub_accounts(cfg, gh):
@@ -515,7 +519,7 @@ def _scrub(args: argparse.Namespace, cfg: Config, gh: GitHub, store: Store) -> i
             since_iso = scrub.parse_since(args.since, datetime.now(UTC))
         except ValueError as e:
             raise app.UserError(str(e)) from e
-        accounts = _scrub_accounts(cfg, gh)
+        accounts = _scrub_accounts(cfg, gh, args.repo)
         scope = [args.repo] if args.repo else cfg.scrub_scope
         targets = scrub.collect_targets(accounts, scope, since_iso, repo_filter=args.repo)
     else:
@@ -526,7 +530,7 @@ def _scrub(args: argparse.Namespace, cfg: Config, gh: GitHub, store: Store) -> i
             if current is None:
                 raise app.UserError("pass a PR target or --since (e.g. 24h), or run on a branch with a PR")
             repo, num = current
-        accounts = _single_pr_accounts(cfg, gh)
+        accounts = _single_pr_accounts(cfg, gh, repo)
         targets = scrub.collect_pr_targets(accounts, repo, num)
     accounts_by_cfg = {a.config_dir: a for a in accounts}
     actions: list[scrub.Action] = []
@@ -600,20 +604,3 @@ def _watch_preview(cfg: Config, store: Store, accounts: list[GitHub], log) -> in
     for w in listed:
         print(f"{w.key}\t{w.reason}\t{w.title}\t{w.url}")
     return 0
-
-
-@contextlib.contextmanager
-def _gh_config_env(config_dir: str):
-    """Set GH_CONFIG_DIR for one review's gh and git calls, then put it back."""
-    if not config_dir:
-        yield
-        return
-    old = os.environ.get("GH_CONFIG_DIR")
-    os.environ["GH_CONFIG_DIR"] = config_dir
-    try:
-        yield
-    finally:
-        if old is None:
-            os.environ.pop("GH_CONFIG_DIR", None)
-        else:
-            os.environ["GH_CONFIG_DIR"] = old

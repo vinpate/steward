@@ -44,6 +44,16 @@ Reviews run on Linux and macOS; `steward watch install` requires macOS (`launchd
 
 Reports are saved in `~/.local/share/steward/reviews/` as `<repo>-<pr>-<sha>.md` and `.json`.
 
+### One GitHub login per owner
+
+`gh_logins` in `~/.config/steward/config.toml` names the gh config folder steward uses for an owner's repositories, or for one repository, in every `gh` and `git` call:
+
+```toml
+gh_logins = ["acme=~/.config/gh/acme", "acme/site=~/.config/gh/acme-bot"]
+```
+
+To review as a separate bot account, sign it in once with `GH_CONFIG_DIR=<folder> gh auth login`, then name that folder for the owner. Reviews are then posted as the bot.
+
 ## Reference
 
 | Area | Where to look |

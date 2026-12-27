@@ -137,6 +137,13 @@ def fetch_pr(bare: Path, num: int, base_oid: str, base_ref: str) -> tuple[str, s
     return head, base
 
 
+def origin_repo(root: Path) -> str:
+    """owner/repo of a clone's github.com origin, else ''. git_env already turns SSH URLs into HTTPS."""
+    url = git("remote", "get-url", "origin", cwd=root, check=False).strip()
+    m = re.match(r"https://(?:[^/@]*@)?github\.com/([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    return m.group(1) if m else ""
+
+
 def merge_base(repo: Path, a: str, b: str) -> str:
     return git("merge-base", a, b, cwd=repo).strip()
 

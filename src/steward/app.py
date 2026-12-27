@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,12 +17,14 @@ from pathlib import Path
 from steward import billing as billing_mod
 from steward import gitops, report
 from steward.billing import Billing, BillingError
-from steward.config import Config, Paths
-from steward.github import GitHub, parse_target
+from steward.config import Config, Paths, gh_login
+from steward.github import GhError, GitHub, gh_config_env, parse_target
 from steward.pipeline import Review, run_review
 from steward.runner import Runner, SdkRunner
 from steward.staging import Change, stage
 from steward.store import Store
+
+_REFUSED = re.compile(r"(?:error:|HTTP) 40[34]\b|not granted|repository\b.*not found|could not resolve to a repository", re.I)
 
 
 class UserError(RuntimeError):
@@ -152,31 +155,46 @@ def _checkout(repo: Path, head: str, wt: Path, keep: bool) -> Iterator[None]:
             gitops.remove_worktree(repo, wt)
 
 
+@contextlib.contextmanager
+def _login_hint(repo: str, logins: list[str]) -> Iterator[None]:
+    """When GitHub refuses `repo` and no gh_logins entry names it, say which setting to add."""
+    try:
+        yield
+    except (GhError, gitops.GitError) as e:
+        if gh_login(repo, logins) or not _REFUSED.search(str(e)):
+            raise
+        raise UserError(f'this gh login cannot read {repo}: add gh_logins = ["{repo.split("/")[0]}=<gh config folder>"] '
+                        f"to config.toml ({' '.join(str(e).split())})") from e
+
+
 def review_pr(target: str, cfg: Config, paths: Paths, gh: GitHub, runner: Runner | None, store: Store, *,
               opts: ReviewOptions, repo_flag: str | None = None) -> Outcome:
     engine, b = choose(cfg, store, opts)
     log(f"engine: {engine}; billing: {b.label}" + (f"; cap ${b.budget_usd:.2f}" if b.budget_usd else ""))
     repo, num = resolve_target(target, repo_flag, gh)
-    meta = gh.pr_view(repo, num)
-    if meta.get("isDraft"):
-        log(f"{repo}#{num} is a draft")
-    if meta.get("state", "OPEN") != "OPEN":
-        log(f"{repo}#{num} is {meta.get('state')}")
-    bare = gitops.ensure_bare_clone(repo, paths.repos, gh.clone_bare)
-    head, base = gitops.fetch_pr(bare, num, str(meta.get("baseRefOid") or ""), str(meta.get("baseRefName") or ""))
-    mb = gitops.merge_base(bare, base, head)
-    wt = paths.work / f"{gitops.slug(repo)}-{num}-{os.getpid()}"
-    with _checkout(bare, head, wt, opts.keep):
-        ch = Change(
-            label=f"{repo}#{num}", mode="pr", repo=repo, number=num, url=str(meta["url"]), head=head, base=base,
-            merge_base=mb, wt=wt, title=str(meta.get("title") or ""), body=str(meta.get("body") or ""),
-            author=str((meta.get("author") or {}).get("login") or ""),
-            labels=[str(x.get("name")) for x in meta.get("labels") or []],
-        )
-        out = _finish(ch, cfg, paths, store, runner=runner, opts=opts, engine=engine, b=b)
-        if out.review.status != "failed":
-            store.mark_done(ch.label)
-        return out
+    gh = gh.for_repo(repo, cfg.gh_logins)
+    # git's credential helper is `gh auth git-credential`: it must see the same login as gh
+    with gh_config_env(gh.config_dir), _login_hint(repo, cfg.gh_logins):
+        meta = gh.pr_view(repo, num)
+        if meta.get("isDraft"):
+            log(f"{repo}#{num} is a draft")
+        if meta.get("state", "OPEN") != "OPEN":
+            log(f"{repo}#{num} is {meta.get('state')}")
+        bare = gitops.ensure_bare_clone(repo, paths.repos, gh.clone_bare)
+        head, base = gitops.fetch_pr(bare, num, str(meta.get("baseRefOid") or ""), str(meta.get("baseRefName") or ""))
+        mb = gitops.merge_base(bare, base, head)
+        wt = paths.work / f"{gitops.slug(repo)}-{num}-{os.getpid()}"
+        with _checkout(bare, head, wt, opts.keep):
+            ch = Change(
+                label=f"{repo}#{num}", mode="pr", repo=repo, number=num, url=str(meta["url"]), head=head, base=base,
+                merge_base=mb, wt=wt, title=str(meta.get("title") or ""), body=str(meta.get("body") or ""),
+                author=str((meta.get("author") or {}).get("login") or ""),
+                labels=[str(x.get("name")) for x in meta.get("labels") or []],
+            )
+            out = _finish(ch, cfg, paths, store, runner=runner, opts=opts, engine=engine, b=b)
+            if out.review.status != "failed":
+                store.mark_done(ch.label)
+            return out
 
 
 def review_branch(cfg: Config, paths: Paths, runner: Runner | None, store: Store, *, opts: ReviewOptions,
@@ -210,7 +228,8 @@ def review_branch(cfg: Config, paths: Paths, runner: Runner | None, store: Store
     branch = gitops.git("rev-parse", "--abbrev-ref", "HEAD", cwd=root, check=False).strip() or "detached"
     commits = gitops.git("log", "--format=- %s", f"{mb}..{head}", cwd=root, check=False)
     wt = paths.work / f"{gitops.slug(root.name)}-branch-{os.getpid()}"
-    with _checkout(root, head, wt, opts.keep):
+    login = gh_login(gitops.origin_repo(root), cfg.gh_logins)  # a partial clone fetches the blobs it lacks from GitHub
+    with gh_config_env(login), _checkout(root, head, wt, opts.keep):
         ch = Change(label=f"{root.name} (branch {branch})", mode="branch", repo=root.name, number=None, url="",
                     head=head, base=base_sha, merge_base=mb, wt=wt, title=branch, body=commits[:4000],
                     author=gitops.git("config", "user.name", cwd=root, check=False).strip())

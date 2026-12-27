@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from steward.config import gh_login
 from steward.gitops import valid_repo
 
 PR_FIELDS = "number,title,body,url,author,baseRefName,baseRefOid,headRefOid,isDraft,state,changedFiles,additions,deletions,labels"
@@ -42,6 +45,23 @@ def parse_target(target: str, default_repo: str | None) -> tuple[str, int]:
     return repo, int(num)
 
 
+@contextlib.contextmanager
+def gh_config_env(config_dir: str) -> Iterator[None]:
+    """Set GH_CONFIG_DIR for one review's gh and git calls, then put it back; "" changes nothing."""
+    if not config_dir:
+        yield
+        return
+    old = os.environ.get("GH_CONFIG_DIR")
+    os.environ["GH_CONFIG_DIR"] = config_dir
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("GH_CONFIG_DIR", None)
+        else:
+            os.environ["GH_CONFIG_DIR"] = old
+
+
 @dataclass
 class GitHub:
     gh: str = "gh"
@@ -51,9 +71,16 @@ class GitHub:
         """The same client signed in through another gh config folder (another token or account)."""
         return replace(self, config_dir=config_dir)
 
+    def for_repo(self, repo: str, logins: list[str]) -> GitHub:
+        """The client of the gh_logins entry that names `repo`; this one when none does."""
+        folder = gh_login(repo, logins)
+        return self.for_config(folder) if folder else self
+
     def _run(self, *args: str, input_text: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
         env = {**os.environ, "GH_CONFIG_DIR": self.config_dir} if self.config_dir else None
-        p = subprocess.run([self.gh, *args], capture_output=True, text=True, input=input_text, env=env,
+        # a mise shim sets GH_CONFIG_DIR again from the folder it starts in, so a chosen login runs outside the caller's
+        cwd = "/" if self.config_dir else None
+        p = subprocess.run([self.gh, *args], capture_output=True, text=True, input=input_text, env=env, cwd=cwd,
                            stdin=None if input_text is not None else subprocess.DEVNULL)
         if check and p.returncode != 0:
             raise GhError(f"gh {' '.join(args[:2])} failed: {(p.stderr or p.stdout).strip()[:300]}")
@@ -85,7 +112,7 @@ class GitHub:
         return data
 
     def clone_bare(self, repo: str, dest: Path) -> None:
-        self._run("repo", "clone", f"https://github.com/{repo}.git", str(dest), "--", "--bare", "--filter=blob:none", "--quiet")
+        self._run("repo", "clone", f"https://github.com/{repo}.git", str(dest.absolute()), "--", "--bare", "--filter=blob:none", "--quiet")
 
     def search(self, *flags: str) -> list[dict]:
         p = self._run("search", "prs", *flags, "--state=open", "-L", "50", "--json", SEARCH_FIELDS)
